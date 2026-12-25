@@ -65,10 +65,24 @@ def test_menu_labels_show_current_values_and_back_returns_to_review() -> None:
     _, prompter, _ = _run([*MAIN, EXTENDED, NODE_NAME, "NEW", BACK, False])
     menu = next(c for c in prompter.calls if c.message == "Extended settings")
     labels = [label for _, label in menu.choices]
-    assert "Node name (BRW00005E005301)" in labels
+    assert "Node name (BRW00005E005301) \u2013 changing it restarts the printer" in labels
     assert any(label.startswith("IPv6") for label in labels)
     assert [value for value, _ in menu.choices][-1] == BACK
     assert prompter.calls[-1].message == "Write to printer?"
+
+
+RESTART_NOTE = "The printer restarts to save the new node name."
+
+
+def test_review_says_that_a_new_node_name_restarts_the_printer() -> None:
+    _, _, console = _run([*MAIN, EXTENDED, NODE_NAME, "NEWNAME", BACK, False])
+    output = console.export_text()
+    assert RESTART_NOTE in output and output.index("Changes") < output.index(RESTART_NOTE)
+
+
+def test_review_without_a_new_node_name_says_nothing_of_a_restart() -> None:
+    _, _, console = _run([*MAIN, EXTENDED, IPV6, True, False, False, BACK, False])
+    assert "Changes" in console.export_text() and RESTART_NOTE not in console.export_text()
 
 
 def test_no_hotspot_item_in_extended_menu() -> None:

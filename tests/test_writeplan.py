@@ -12,8 +12,10 @@ from brother_label_wifi.secret import Secret
 from brother_label_wifi.security import LEGACY
 from brother_label_wifi.snapshot import Change
 from brother_label_wifi.writeplan import (
+    NODE_NAME_KEY,
     PasswordRequired,
     build_assignments,
+    node_name_assignments,
     planned_changes,
     restart_advised,
 )
@@ -54,7 +56,7 @@ def test_no_change_sends_nothing() -> None:
 
 
 def test_frame_order() -> None:
-    plan = _plan({"node_name": "NEWNAME"})
+    plan = _plan({"ipv6.enabled": True})
     assert plan[0] == (fields.RADIO, "0")
     assert plan[-1] == (fields.APPLY, "1")
 
@@ -101,11 +103,11 @@ def test_error_messages_start_with_a_capital() -> None:
 
 
 def test_password_last_before_apply() -> None:
-    plan = _plan({"wifi.ssid": "Other", "node_name": "NEWNAME"}, PASSWORD)
+    plan = _plan({"wifi.ssid": "Other", "ipv6.enabled": True}, PASSWORD)
     assert plan[-1] == (fields.APPLY, "1")
     assert plan[-2][0] == PASSWORD_NUMBER
     assert _numbers(plan).index(PASSWORD_NUMBER) > _numbers(plan).index(
-        fields.field("node_name").number
+        fields.field("ipv6.enabled").number
     )
     assert all(isinstance(value, Secret) for number, value in plan if number == PASSWORD_NUMBER)
 
@@ -179,11 +181,34 @@ def test_ip_only_change_leaves_password_untouched() -> None:
 
 
 def test_other_fields_written_only_when_changed() -> None:
+    plan = _plan({"ipv6.enabled": True, "ipv4.method": "auto"})  # the method is unchanged
+    assert _numbers(plan)[1:-1] == [fields.field("ipv6.enabled").number]
+
+
+def test_node_name_is_never_in_the_frame() -> None:
     plan = _plan({"node_name": "NEWNAME", "ipv6.enabled": True})
-    assert _numbers(plan)[1:-1] == [
-        fields.field("node_name").number,
-        fields.field("ipv6.enabled").number,
-    ]
+    assert fields.field("node_name").number not in _numbers(plan)
+    assert _numbers(plan)[1:-1] == [fields.field("ipv6.enabled").number]
+
+
+def test_the_node_name_key_names_the_node_name_field() -> None:
+    assert fields.field(NODE_NAME_KEY).label == "Node name"
+
+
+def test_only_a_new_node_name_needs_no_frame() -> None:
+    assert _plan({"node_name": "NEWNAME"}) == []
+
+
+def test_a_new_node_name_is_sent_on_its_own() -> None:
+    current = _current()
+    target = current | {"node_name": "NEWNAME"}
+    assert node_name_assignments(current, target) == [(fields.field("node_name").number, "NEWNAME")]
+
+
+@pytest.mark.parametrize("name", ["BRW0080AABBCCDD", None, "unknown", "unknown:BRWX"])
+def test_no_node_name_job_without_a_writable_change(name: str | None) -> None:
+    current = _current()
+    assert node_name_assignments(current, current | {"node_name": name}) == []
 
 
 def test_unknown_or_missing_target_values_are_never_written() -> None:
@@ -192,9 +217,12 @@ def test_unknown_or_missing_target_values_are_never_written() -> None:
 
 
 def test_unknown_current_value_with_known_target_is_a_change() -> None:
-    current = _current() | {"node_name": "unknown"}
+    current = _current() | {"node_name": "unknown", "ipv6.enabled": "unknown"}
     plan = build_assignments(current, _current(), LEGACY, None)
-    assert fields.field("node_name").number in _numbers(plan)
+    assert fields.field("ipv6.enabled").number in _numbers(plan)
+    assert node_name_assignments(current, _current()) == [
+        (fields.field("node_name").number, "BRW0080AABBCCDD")
+    ]
 
 
 def test_plan_never_shows_the_password() -> None:

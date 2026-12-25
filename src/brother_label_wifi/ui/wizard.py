@@ -23,8 +23,8 @@ from brother_label_wifi.ui.extended import EXTENDED, ask_extended, ask_next
 from brother_label_wifi.ui.inputs import shown, validator
 from brother_label_wifi.ui.ipv4 import ask_ipv4
 from brother_label_wifi.ui.prompter import Cancellable, Prompter, or_back
-from brother_label_wifi.ui.render import changes_panel, section
-from brother_label_wifi.writeplan import planned_changes
+from brother_label_wifi.ui.render import changes_panel, say, section
+from brother_label_wifi.writeplan import NODE_NAME_KEY, planned_changes
 
 PASSWORD_ATTEMPTS = 3
 _GIVE_UP = f"Giving up after {PASSWORD_ATTEMPTS} attempts."
@@ -151,6 +151,8 @@ def confirm_changes(
         console.print("No changes.")
         return WizardResult(target, None, [])
     console.print(changes_panel(changes, password_set=password is not None))
+    if any(change.key == NODE_NAME_KEY for change in changes):
+        say(console, "The printer restarts to save the new node name.")
     # Ctrl+C means no.
     if not or_back(partial(prompter.confirm, "Write to printer?", default=False), False):
         return None

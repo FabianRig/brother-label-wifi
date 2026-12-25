@@ -19,6 +19,8 @@ from brother_label_wifi.ui.ipv4 import (
     leaving_static,
 )
 from brother_label_wifi.ui.prompter import Prompter, or_back
+from brother_label_wifi.ui.render import DASH
+from brother_label_wifi.writeplan import NODE_NAME_KEY
 
 REVIEW = "review"  # "What next?": go straight to the review
 EXTENDED = "extended"  # "What next?": open the extended settings
@@ -55,11 +57,16 @@ def ask_extended(prompter: Prompter, target: dict[str, Value]) -> dict[str, Valu
 
 
 def _items(target: dict[str, Value]) -> list[tuple[str, str]]:
-    """The menu items, each labelled with its current value."""
+    """The menu items, each labelled with its current value; changing the node name restarts
+    the printer, so its item says so."""
     method = dict(IPV4_METHODS).get(str(target.get("ipv4.method")), "unknown")
     dns_static = target.get("ipv4.dns_method") == STATIC
     return [
-        (NODE_NAME, f"Node name ({shown(target.get('node_name')) or 'unknown'})"),
+        (
+            NODE_NAME,
+            f"Node name ({shown(target.get(NODE_NAME_KEY)) or 'unknown'}) "
+            f"{DASH} changing it restarts the printer",
+        ),
         (IPV6, f"IPv6 ({_on_off(target.get('ipv6.enabled'))})"),
         (METHOD, f"Address method ({method})"),
         (DNS, f"DNS servers ({'manual' if dns_static else 'automatic'})"),
@@ -69,7 +76,7 @@ def _items(target: dict[str, Value]) -> list[tuple[str, str]]:
 
 def _ask_node_name(prompter: Prompter, target: dict[str, Value]) -> dict[str, Value]:
     """Ask for the node name."""
-    return {"node_name": ask_value(prompter, target, "node_name")}
+    return {NODE_NAME_KEY: ask_value(prompter, target, NODE_NAME_KEY)}
 
 
 def _ask_method(prompter: Prompter, target: dict[str, Value]) -> dict[str, Value]:

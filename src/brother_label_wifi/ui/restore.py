@@ -41,6 +41,7 @@ from brother_label_wifi.ui.writeflow import AfterWrite, accept_untested, send
 from brother_label_wifi.writeplan import (
     PasswordRequired,
     build_assignments,
+    node_name_assignments,
     planned_changes,
     restart_advised,
     usable,
@@ -154,9 +155,11 @@ def restore_snapshot(
         return Stopped.DECLINED
     progress.backup = save_backup(current)
     backed_up(console, progress.backup)
-    send(session, assignments, progress)
-    advised = restart_advised(changes)
-    return AfterWrite(console, prompter, session, progress, target, None, advised).run()
+    if assignments:
+        send(session, assignments, progress)
+    advised, node_name = restart_advised(changes), node_name_assignments(current.settings, target)
+    after = AfterWrite(console, prompter, session, progress, target, None, advised, node_name)
+    return after.run()
 
 
 class _Declined(Exception):

@@ -13,6 +13,7 @@ from rich.console import Console
 from brother_label_wifi import session as sessions
 from brother_label_wifi.errors import report_error
 from brother_label_wifi.exitcodes import EXIT_DONE, EXIT_ERROR
+from brother_label_wifi.pjl import Assignment
 from brother_label_wifi.security import offered
 from brother_label_wifi.snapshot import Snapshot, save_backup
 from brother_label_wifi.ui.access import open_printer
@@ -22,7 +23,12 @@ from brother_label_wifi.ui.render import backed_up, found_on_usb, say
 from brother_label_wifi.ui.restore import Stopped, restore_snapshot
 from brother_label_wifi.ui.wizard import WizardOptions, WizardResult, run_wizard
 from brother_label_wifi.ui.writeflow import AfterWrite, accept_untested, send
-from brother_label_wifi.writeplan import PasswordRequired, build_assignments, restart_advised
+from brother_label_wifi.writeplan import (
+    PasswordRequired,
+    build_assignments,
+    node_name_assignments,
+    restart_advised,
+)
 
 
 def run_setup(console: Console, prompter: Prompter, device: str | None) -> int:
@@ -80,9 +86,10 @@ def _write_and_follow(
     result: WizardResult,
     progress: Progress,
 ) -> int:
-    """Send the changes, then wait for the network and report the outcome.
+    """Send the changes, then follow up as `_follow` does.
 
-    ``backup`` is the state read before the write; the not-connected menu can restore it.
+    ``backup`` is the state read before the write. A new node name is not part of the write;
+    `AfterWrite` sends it on its own and restarts.
     """
     try:
         assignments = build_assignments(
@@ -92,10 +99,28 @@ def _write_and_follow(
         report_error(error)
         nothing_changed(console)
         return EXIT_ERROR
-    if not assignments:
+    node_name = node_name_assignments(backup.settings, result.target)
+    if not (assignments or node_name):
         say(console, "No changes.")
         return EXIT_DONE
-    send(session, assignments, progress)
+    if assignments:
+        send(session, assignments, progress)
+    return _follow(console, prompter, session, backup, result, progress, node_name)
+
+
+def _follow(
+    console: Console,
+    prompter: Prompter,
+    session: sessions.Session,
+    backup: Snapshot,
+    result: WizardResult,
+    progress: Progress,
+    node_name: list[Assignment],
+) -> int:
+    """After the write: send a new node name and restart, or wait for the network; report.
+
+    The not-connected menu can restore ``backup``, the state read before the write.
+    """
 
     def restore_backup() -> int | None:
         # Until the restore has its own backup, an interruption must name what was written.
@@ -114,4 +139,5 @@ def _write_and_follow(
         result.target,
         restore_backup,
         restart_advised(result.changes),
+        node_name,
     ).run()

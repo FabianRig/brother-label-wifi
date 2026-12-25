@@ -15,6 +15,7 @@ from bench import (
     Bench,
     change_ssid,
     interrupt_the_wait,
+    job_kinds,
     line_start,
 )
 from fakes import ScriptedPrompter
@@ -30,6 +31,7 @@ SSID = fields.field("wifi.ssid").number
 NODE = fields.field("node_name").number
 OTHER_SSID_HEX = "4F-74-68-65-72"  # "Other"
 OTHER_NODE_HEX = "BRWOTHER"
+IPV6 = fields.field("ipv6.enabled").number  # a drift here is written in the frame
 PASSWORD_NUMBER = fields.field("wifi.password").number
 PASSWORD_HEX = PASSWORD.encode()[:4].hex("-").upper()  # the first four bytes, as sent
 EXPLANATION = "The backup does not contain the Wi-Fi password. Enter the password for MyWifi."
@@ -75,14 +77,14 @@ def test_restore_roundtrip(bench: Bench, tmp_path: Path) -> None:
     prompter = ScriptedPrompter([PASSWORD, PASSWORD, True])
     code, output = run(prompter, saved)
     assert code == 0 and prompter.exhausted
-    assert len(applied(bench)) == 1
+    assert job_kinds(bench) == ["frame", "node name", "restart"]
     assert bench.current.values[SSID] == old[SSID] and bench.current.values[NODE] == old[NODE]
     assert "✓ Connected, IP 192.168.1.50" in output
 
 
 def test_restore_asks_password_only_when_needed(bench: Bench, tmp_path: Path) -> None:
     saved = save_current(bench, tmp_path)
-    drift(bench, **{NODE: OTHER_NODE_HEX})  # the network is unchanged
+    drift(bench, **{IPV6: "1"})  # the Wi-Fi network is unchanged
     prompter = ScriptedPrompter([True])
     code, output = run(prompter, saved)
     assert code == 0 and prompter.exhausted
@@ -212,10 +214,10 @@ def test_restore_backup_is_made_after_the_confirmation(bench: Bench, tmp_path: P
 
 def test_restore_backs_up_current_first(bench: Bench, tmp_path: Path) -> None:
     saved = save_current(bench, tmp_path)
-    drift(bench, **{NODE: OTHER_NODE_HEX})
+    drift(bench, **{IPV6: "1"})
     code, output = run(ScriptedPrompter([True]), saved)
     (backup,) = bench.backups_at_apply[0]  # it existed when the job arrived
-    assert code == 0 and OTHER_NODE_HEX in backup.read_text()
+    assert code == 0 and json.loads(backup.read_text())["settings"]["ipv6.enabled"] is True
     assert f"Current settings backed up  {backup}" in output
 
 
@@ -230,7 +232,7 @@ def test_restore_with_nothing_to_change_sends_nothing(bench: Bench, tmp_path: Pa
 
 def test_restore_declined_confirmation_exits_one(bench: Bench, tmp_path: Path) -> None:
     saved = save_current(bench, tmp_path)
-    drift(bench, **{NODE: OTHER_NODE_HEX})
+    drift(bench, **{IPV6: "1"})
     code, output = run(ScriptedPrompter([False]), saved)
     assert code == 1 and "Nothing was changed." in output and applied(bench) == []
 
@@ -246,7 +248,7 @@ def test_restore_ctrl_c_after_write_names_the_restore_backup(
     monkeypatch: pytest.MonkeyPatch, bench: Bench, tmp_path: Path
 ) -> None:
     saved = save_current(bench, tmp_path)
-    drift(bench, **{NODE: OTHER_NODE_HEX, IP_NUMBER: "00-00-00-00"})
+    drift(bench, **{IPV6: "1", IP_NUMBER: "00-00-00-00"})
     bench.ip_on_apply = False
     interrupt_the_wait(monkeypatch)
     code, output = run(ScriptedPrompter([True]), saved)
@@ -262,7 +264,7 @@ def test_restore_device_gone_while_writing_names_the_restore_backup(
 
     bench = Bench(monkeypatch, tmp_path, apply_error=DeviceGone("gone"))
     saved = save_current(bench, tmp_path)
-    drift(bench, **{NODE: OTHER_NODE_HEX})
+    drift(bench, **{IPV6: "1"})
     code, output = run(ScriptedPrompter([True]), saved)
     (backup,) = bench.backups_at_apply[0]
     assert code == 2 and "Printer disconnected while writing" in output
@@ -272,7 +274,7 @@ def test_restore_device_gone_while_writing_names_the_restore_backup(
 def test_restore_honours_the_device_option(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     bench = Bench(monkeypatch, tmp_path, devices=[P750W, SECOND])
     saved = save_current_of(bench, tmp_path, "XYZ789")
-    drift(bench, **{NODE: OTHER_NODE_HEX})
+    drift(bench, **{IPV6: "1"})
     code, _ = run(ScriptedPrompter([True]), saved, device="XYZ789")
     assert code == 0 and [i.serial for i in bench.opened][-1] == "XYZ789"
 
@@ -282,7 +284,7 @@ def test_restore_lets_the_user_pick_one_of_several_printers(
 ) -> None:
     bench = Bench(monkeypatch, tmp_path, devices=[P750W, SECOND])
     saved = save_current_of(bench, tmp_path, "XYZ789")
-    drift(bench, **{NODE: OTHER_NODE_HEX})
+    drift(bench, **{IPV6: "1"})
     prompter = ScriptedPrompter(["3:6", True])
     code, _ = run(prompter, saved)
     assert code == 0 and prompter.exhausted
@@ -473,7 +475,7 @@ def test_restore_without_a_method_change_does_not_offer_a_restart(
     bench: Bench, tmp_path: Path
 ) -> None:
     saved = save_current(bench, tmp_path)
-    drift(bench, **{NODE: OTHER_NODE_HEX})
+    drift(bench, **{IPV6: "1"})
     prompter = ScriptedPrompter([True])
     code, _ = run(prompter, saved)
     assert code == 0 and not any("Restart the printer now" in c.message for c in prompter.calls)
@@ -497,7 +499,7 @@ def test_restore_has_review_before_the_changes_and_network_before_the_wait(
     bench: Bench, tmp_path: Path
 ) -> None:
     saved = save_current(bench, tmp_path)
-    drift(bench, **{NODE: OTHER_NODE_HEX})
+    drift(bench, **{IPV6: "1"})
     _, output = run(ScriptedPrompter([True]), saved)
     review, panel = line_start(output, "Review"), output.index("Changes")
     network, waiting = (
@@ -516,7 +518,41 @@ def test_restore_backup_message_uses_tilde(
     bench: Bench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     saved = save_current(bench, tmp_path)
-    drift(bench, **{NODE: OTHER_NODE_HEX})
+    drift(bench, **{IPV6: "1"})
     monkeypatch.setenv("HOME", str(tmp_path))
     _, output = run(ScriptedPrompter([True]), saved)
     assert "backed up  ~/state/" in output
+
+
+RESTART_NOTE = "The printer restarts to save the new node name."
+
+
+def test_restore_of_another_node_name_sends_it_after_the_frame_and_restarts(
+    bench: Bench, tmp_path: Path
+) -> None:
+    saved = save_current(bench, tmp_path, node_name="BRWNEW", ipv6__enabled=True)
+    prompter = ScriptedPrompter([True])
+    code, output = run(prompter, saved)
+    assert code == 0 and prompter.exhausted
+    assert job_kinds(bench) == ["frame", "node name", "restart"]
+    (frame,) = applied(bench)
+    assert f'"{NODE}:' not in frame and bench.current.values[NODE] == "BRWNEW"
+    assert RESTART_NOTE in output and "\u2713 Connected, IP 192.168.1.50" in output
+
+
+def test_restore_of_only_another_node_name_sends_no_frame(bench: Bench, tmp_path: Path) -> None:
+    saved = save_current(bench, tmp_path, node_name="BRWNEW")
+    prompter = ScriptedPrompter([True])
+    code, output = run(prompter, saved)
+    assert code == 0 and prompter.exhausted and applied(bench) == []
+    assert job_kinds(bench) == ["node name", "restart"]
+    assert "\u2713 Connected, IP 192.168.1.50" in output
+
+
+def test_restore_without_another_node_name_says_nothing_of_a_restart(
+    bench: Bench, tmp_path: Path
+) -> None:
+    saved = save_current(bench, tmp_path, ipv6__enabled=True)
+    code, output = run(ScriptedPrompter([True]), saved)
+    assert code == 0 and "Changes" in output and RESTART_NOTE not in output
+    assert job_kinds(bench) == ["frame"]

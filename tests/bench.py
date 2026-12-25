@@ -12,7 +12,7 @@ from rich.console import Console
 from brother_label_wifi import binary, fields, session
 from brother_label_wifi.transport import AccessDenied, DeviceGone, DeviceInfo, TransportError
 from brother_label_wifi.ui import access, menu, writeflow
-from brother_label_wifi.ui.extended import REVIEW
+from brother_label_wifi.ui.extended import BACK, EXTENDED, NODE_NAME, REVIEW
 
 P750W = {
     "name": "3-1",
@@ -26,6 +26,7 @@ P750W = {
 SECOND = P750W | {"name": "3-2", "address": 6, "serial": "XYZ789"}
 
 IP_NUMBER = fields.field("ipv4.address").number
+NODE_NUMBER = fields.field("node_name").number
 IP_HEX = "C0-A8-01-32"  # 192.168.1.50
 OFFLINE = SAMPLE_VALUES | {IP_NUMBER: "00-00-00-00"}
 ONLINE = SAMPLE_VALUES | {IP_NUMBER: IP_HEX}
@@ -59,6 +60,7 @@ class Bench:
         deny_reopen: bool = False,
         replug_after_polls: int | None = None,
         deny_initially: bool = False,
+        node_name_error: BaseException | None = None,
     ) -> None:
         self.values = dict(values)
         self.ip_on_apply, self.ip_on_restart = ip_on_apply, ip_on_restart
@@ -66,6 +68,7 @@ class Bench:
         self.gone_before_restart, self.deny_reopen = gone_before_restart, deny_reopen
         self.replug_after_polls = replug_after_polls
         self.deny_initially = deny_initially
+        self.node_name_error = node_name_error  # raised before a node name job is written
         self.granted = False  # set by a test when access is granted
         self.fakes: list[FakePrinter] = []
         self.opened: list[DeviceInfo] = []
@@ -123,6 +126,8 @@ class Bench:
             self.backups_at_apply.append(sorted(self.state.rglob("*.json")))
             if self.apply_error is not None:
                 raise self.apply_error
+        if self.node_name_error is not None and is_node_name_job(data):
+            raise self.node_name_error
         if data == binary.RESTART and self.gone_before_restart:
             self._restart_fails(fake)
         FakePrinter.write(fake, data)
@@ -170,6 +175,31 @@ class Bench:
         for entry in self.hidden.iterdir():
             shutil.move(entry, self.root / entry.name)
         self.hidden.rmdir()
+
+
+def is_node_name_job(job: bytes) -> bool:
+    """Whether ``job`` writes the node name and nothing else."""
+    assignments = re.findall(r'OBJBRNET="([0-9.]+):', job.decode("latin-1"))
+    return assignments == [NODE_NUMBER]
+
+
+def job_kinds(bench: Bench) -> list[str]:
+    """Each frame, node name job and restart sent to the printer, in order."""
+    kinds = []
+    for job in bench.jobs:
+        if job == binary.RESTART:
+            kinds.append("restart")
+        elif f'"{fields.APPLY}:1"' in job.decode("latin-1"):
+            kinds.append("frame")
+        elif is_node_name_job(job):
+            kinds.append("node name")
+    return kinds
+
+
+def with_node_name(answers: list, name: str = "NEWNAME") -> list:
+    """The same answers, with a new node name set in Extended before the confirmation."""
+    at = answers.index(REVIEW)
+    return [*answers[:at], EXTENDED, NODE_NAME, name, BACK, *answers[at + 1 :]]
 
 
 def change_ssid(*, then: list | None = None, name: str = "NewNet", password=PASSWORD) -> list:

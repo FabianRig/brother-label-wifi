@@ -28,9 +28,12 @@ you did and paste the tool's output, with the serial number, MAC address and net
 ## Running
 
 ```sh
-uvx --from git+https://github.com/FabianRig/brother-label-wifi brother-label-wifi
+uvx brother-label-wifi                        # or: pipx install brother-label-wifi
 nix run github:FabianRig/brother-label-wifi
 ```
+
+`nix run` takes the latest commit on main. To run a release, add its tag, for example
+`nix run github:FabianRig/brother-label-wifi/v0.1.1`.
 
 From a checkout, run `uv run brother-label-wifi` or `nix run .`. `nix develop` opens a
 development shell with uv, Python and libusb.
@@ -91,15 +94,17 @@ Ctrl+C goes back one level:
 5. **Review:** the changes are listed. Nothing is written until you confirm.
 
 After writing, the tool shows "Checking the connection… N s left". It gives the printer 10 s to
-settle and then up to 30 s to report an address. A printer with a static address reports it
-whether or not it has joined. In that case the tool says joining could not be confirmed and
-suggests a ping.
+settle and then up to 30 s to report an address, or up to 60 s after a restart. A printer with a
+static address reports it whether or not it has joined. In that case the tool says joining could
+not be confirmed and suggests a ping.
 
 If no address appears, you can keep waiting, restart the printer, restore the backup (after a
 setup) or leave it as is. This is expected when the new network is out of reach.
 
 The printer fetches new DHCP values only when it restarts. After a change of the address method or
 the DNS method, the tool therefore offers a restart once the printer has an address.
+Changing the node name restarts the printer, because the printer saves a new node name only when it
+restarts.
 
 ## Backups, restore, export
 

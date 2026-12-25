@@ -9,6 +9,7 @@ from bench import (
     IP_HEX,
     IP_NUMBER,
     NEVER,
+    NODE_NUMBER,
     P750W,
     PASSWORD,
     SECOND,
@@ -16,18 +17,21 @@ from bench import (
     Bench,
     change_ssid,
     interrupt_the_wait,
+    is_node_name_job,
+    job_kinds,
     line_start,
+    with_node_name,
 )
 from fakes import KEEP, ScriptedPrompter
 from rich.console import Console
 
-from brother_label_wifi import cli, connection, fields, session
+from brother_label_wifi import binary, cli, connection, fields, session
 from brother_label_wifi.codecs import join_parts, split_parts
 from brother_label_wifi.models import ModelProfile
 from brother_label_wifi.secret import Secret
 from brother_label_wifi.security import LEGACY
 from brother_label_wifi.transport import AccessDenied, DeviceGone, DeviceInfo, TransportError
-from brother_label_wifi.ui import flow
+from brother_label_wifi.ui import flow, writeflow
 from brother_label_wifi.ui.extended import BACK, EXTENDED, NODE_NAME, REVIEW
 from brother_label_wifi.ui.restore import Stopped
 
@@ -482,6 +486,31 @@ def test_keep_waiting_waits_again_with_the_full_time(
     assert "\u2713 Connected, IP 192.168.1.50" in output
 
 
+def test_the_wait_after_an_accepted_restart_takes_longer(
+    monkeypatch: pytest.MonkeyPatch, bench: Bench
+) -> None:
+    waits = _record_waits(monkeypatch, bench)
+    code, _ = run(ScriptedPrompter(change_to_static(then=[True])))
+    assert code == 0 and [wait[0] for wait in waits] == [40, 70]
+
+
+def test_the_wait_after_a_restart_from_the_menu_takes_longer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bench = Bench(monkeypatch, tmp_path, ip_on_apply=False)
+    waits = _record_waits(monkeypatch, bench)
+    code, _ = run(ScriptedPrompter(change_ssid(then=["restart"])))
+    assert code == 0 and [wait[0] for wait in waits] == [40, 70]
+
+
+def test_the_wait_after_the_node_name_restart_takes_longer(
+    monkeypatch: pytest.MonkeyPatch, bench: Bench
+) -> None:
+    waits = _record_waits(monkeypatch, bench)
+    code, _ = run(ScriptedPrompter(ONLY_NODE_NAME))
+    assert code == 0 and [wait[0] for wait in waits] == [70]
+
+
 def test_restart_is_offered_after_a_method_change(bench: Bench) -> None:
     prompter = ScriptedPrompter(change_to_static(then=[True]))
     code, output = run(prompter)
@@ -779,15 +808,126 @@ def test_failed_restore_plan_from_the_menu_does_not_claim_nothing_changed(
     assert "Nothing was changed" not in output
 
 
-def test_extended_node_name_change_reaches_the_write_job(bench: Bench) -> None:
-    answers = [KEEP, KEEP, KEEP, KEEP, EXTENDED, NODE_NAME, "LABELS-1", BACK, True]
-    code, _ = run(ScriptedPrompter(answers))
-    assert code == 0
-    number = fields.field("node_name").number
-    (job,) = (
-        j.decode("latin-1") for j in bench.jobs if f'"{fields.APPLY}:1"' in j.decode("latin-1")
-    )
-    assert f'"{number}:LABELS-1"' in job
+ONLY_NODE_NAME = [KEEP, KEEP, KEEP, KEEP, EXTENDED, NODE_NAME, "NEWNAME", BACK, True]
+RESTART_NOTE = "The printer restarts to save the new node name."
+
+
+def _restarts(bench: Bench) -> int:
+    return sum(fake.restarts for fake in bench.fakes)
+
+
+def _node_name_job(bench: Bench) -> int:
+    """The position of the one node name job among all jobs."""
+    (position,) = [i for i, job in enumerate(bench.jobs) if is_node_name_job(job)]
+    return position
+
+
+def _record_sleeps(monkeypatch: pytest.MonkeyPatch, bench: Bench) -> list[tuple[float, int]]:
+    """Record every sleep of the write flow with the number of jobs sent before it."""
+    sleeps: list[tuple[float, int]] = []
+
+    def recording(seconds: float) -> None:
+        sleeps.append((seconds, len(bench.jobs)))
+        bench.clock.sleep(seconds)
+
+    monkeypatch.setattr(writeflow, "sleep", recording)
+    return sleeps
+
+
+def _asked_to_restart(prompter: ScriptedPrompter) -> bool:
+    return any(c.message.startswith("Restart the printer") for c in prompter.calls)
+
+
+def test_new_node_name_is_sent_after_the_frame_and_saved_by_a_restart(
+    monkeypatch: pytest.MonkeyPatch, bench: Bench
+) -> None:
+    sleeps = _record_sleeps(monkeypatch, bench)
+    waits = _record_waits(monkeypatch, bench)
+    prompter = ScriptedPrompter(with_node_name(change_ssid()))
+    code, output = run(prompter)
+    assert code == 0 and prompter.exhausted and not _asked_to_restart(prompter)
+    assert job_kinds(bench) == ["frame", "node name", "restart"]
+    (frame,) = (j.decode("latin-1") for j in bench.jobs if f'"{fields.APPLY}:1"' in j.decode())
+    assert f'"{NODE_NUMBER}:' not in frame
+    named = _node_name_job(bench)
+    assert f'"{NODE_NUMBER}:NEWNAME"' in bench.jobs[named].decode("latin-1")
+    assert sleeps[0] == (writeflow.NODE_NAME_PAUSE_S, named + 1)  # paused before the restart
+    assert bench.jobs[named + 1] == binary.RESTART
+    assert len(waits) == 1 and "Restarting the printer\u2026" in output
+    assert RESTART_NOTE in output and "\u2713 Connected, IP 192.168.1.50" in output
+
+
+def test_only_a_new_node_name_sends_no_frame_and_restarts_to_save_it(
+    monkeypatch: pytest.MonkeyPatch, bench: Bench
+) -> None:
+    waits = _record_waits(monkeypatch, bench)
+    prompter = ScriptedPrompter(ONLY_NODE_NAME)
+    code, output = run(prompter)
+    assert code == 0 and prompter.exhausted and not _asked_to_restart(prompter)
+    assert all(f'"{fields.RADIO}:' not in job.decode("latin-1") for job in bench.jobs)
+    assert job_kinds(bench) == ["node name", "restart"]
+    assert "No changes" not in output and len(waits) == 1
+    assert "\u2713 Connected, IP 192.168.1.50" in output
+
+
+def test_a_method_change_and_a_new_node_name_share_one_restart(bench: Bench) -> None:
+    prompter = ScriptedPrompter(with_node_name(change_to_static(then=[])))
+    code, _ = run(prompter)
+    assert code == 0 and prompter.exhausted and not _asked_to_restart(prompter)
+    assert job_kinds(bench) == ["frame", "node name", "restart"] and _restarts(bench) == 1
+
+
+def test_review_without_a_new_node_name_says_nothing_of_a_restart(bench: Bench) -> None:
+    _, output = run(ScriptedPrompter(change_ssid()))
+    assert "Changes" in output and RESTART_NOTE not in output and _restarts(bench) == 0
+
+
+def test_no_address_after_the_node_name_restart_offers_the_usual_menu(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bench = Bench(monkeypatch, tmp_path, ip_on_apply=False, ip_on_restart=False)
+    prompter = ScriptedPrompter([*with_node_name(change_ssid()), "leave"])
+    code, output = run(prompter)
+    menu = next(c for c in prompter.calls if c.message == "What now?")
+    assert code == 1 and prompter.exhausted
+    assert [value for value, _ in menu.choices] == ["keep", "restart", "restore", "leave"]
+    assert job_kinds(bench) == ["frame", "node name", "restart"]
+    assert "Not connected. Settings are written." in output
+
+
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [
+        (TransportError("USB error (errno 5)"), "The settings may be incomplete."),
+        (DeviceGone("gone"), f"Printer disconnected while writing {SEPARATOR} the settings may"),
+    ],
+)
+def test_usb_error_while_sending_the_node_name_is_reported_truthfully(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, error: Exception, message: str
+) -> None:
+    bench = Bench(monkeypatch, tmp_path, node_name_error=error)
+    prompter = ScriptedPrompter(with_node_name(change_ssid()))
+    code, output = run(prompter)
+    (backup,) = bench.backups_at_apply[0]
+    assert code == 2 and prompter.exhausted
+    assert job_kinds(bench) == ["frame"] and _restarts(bench) == 0
+    assert message in output and f"Backup: {backup}" in output
+    assert f"restore {backup}" in output and "Connected" not in output
+
+
+def test_restart_after_the_node_name_that_cannot_be_sent_says_the_name_is_not_saved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    bench = Bench(monkeypatch, tmp_path, gone_before_restart=True)
+    waits = _record_waits(monkeypatch, bench)
+    prompter = ScriptedPrompter(with_node_name(change_ssid()))
+    code, output = run(prompter, styles=True)
+    assert code == 0 and prompter.exhausted and len(waits) == 1  # the wait decides
+    assert job_kinds(bench) == ["frame", "node name"]
+    advice = "Restart the printer, or switch it off and on, to save the new node name."
+    failed = "\x1b[33mCould not restart the printer.\x1b[0m\n"
+    assert f"{failed}\x1b[33m{advice}\x1b[0m" in output  # yellow, right below
+    assert output.count(advice) == 1 and "Restarting the printer" not in output
 
 
 def test_untested_model_sees_no_what_next_in_the_full_flow(

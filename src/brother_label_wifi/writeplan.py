@@ -18,6 +18,7 @@ _STATIC = "static"
 _STATIC_IPV4_REQUIRED = 3  # address, mask and gateway must be known for a static address
 _STATIC_DNS_REQUIRED = 1  # at least the first DNS server must be known for static DNS
 _WIFI_KEYS = frozenset({"wifi.ssid", "wifi.security"})  # the encryption follows the security kind
+NODE_NAME_KEY = "node_name"  # sent on its own, never in the frame: see `node_name_assignments`
 _IPV4_ADDRESSING = ("ipv4.address", "ipv4.netmask", "ipv4.gateway")
 _DNS_SERVERS = ("ipv4.dns1", "ipv4.dns2")
 _IPV6_KEYS = (
@@ -44,7 +45,8 @@ def build_assignments(
 
     Empty if nothing changes and no password is given. Otherwise the list starts with the radio
     switched off and ends with the apply command; the password parts come right before it.
-    Target values that are None or start with ``unknown`` are never written.
+    Target values that are None or start with ``unknown`` are never written. The node name is
+    never part of it: `node_name_assignments` gives it, to be sent on its own.
 
     ``target`` must be a full target: the current values plus the changes. Static IPv4 settings,
     for instance, need address, mask and gateway present in it, not only the ones that change.
@@ -63,6 +65,21 @@ def build_assignments(
     if wifi and password is not None and _needs_password(table, plan):
         body += _password_parts(password)
     return [*body, (fields.APPLY, "1")]
+
+
+def node_name_assignments(
+    current: Mapping[str, Value], target: Mapping[str, Value]
+) -> list[Assignment]:
+    """The new node name, to be sent as a job of its own; empty if there is none to write.
+
+    The printer saves the node name only when it restarts, and a radio restart reloads the saved
+    one. The frame of `build_assignments` ends in a radio restart, so a node name sent in it or
+    before it is lost; it is sent after the frame and saved by a restart of the printer.
+    """
+    plan = _Plan(current, target)
+    if not plan.changed(NODE_NAME_KEY):
+        return []
+    return _encoded(NODE_NAME_KEY, target[NODE_NAME_KEY])
 
 
 def planned_changes(
@@ -169,16 +186,19 @@ def _network_keys(plan: _Plan) -> set[str]:
     """The IPv4, DNS, node name and IPv6 keys that are written."""
     keys = set(_group_keys(plan, "ipv4.method", _IPV4_ADDRESSING))
     keys |= set(_group_keys(plan, "ipv4.dns_method", _DNS_SERVERS))
-    return keys | set(_simple_keys(plan))
+    keys |= set(_simple_keys(plan))
+    if plan.changed(NODE_NAME_KEY):
+        keys.add(NODE_NAME_KEY)
+    return keys
 
 
 def _simple_keys(plan: _Plan) -> list[str]:
-    """Node name and IPv6 keys that change, in write order."""
-    return [key for key in ("node_name", *_IPV6_KEYS) if plan.changed(key)]
+    """IPv6 keys that change, in write order."""
+    return [key for key in _IPV6_KEYS if plan.changed(key)]
 
 
 def _network_block(plan: _Plan) -> list[Assignment]:
-    """IPv4, DNS, node name and IPv6 assignments, only for what changes."""
+    """IPv4, DNS and IPv6 assignments, only for what changes."""
     result = _method_group(plan, "ipv4.method", _IPV4_ADDRESSING, required=_STATIC_IPV4_REQUIRED)
     result += _method_group(plan, "ipv4.dns_method", _DNS_SERVERS, required=_STATIC_DNS_REQUIRED)
     for key in _simple_keys(plan):

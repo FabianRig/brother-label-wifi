@@ -55,6 +55,8 @@ def send(session: sessions.Session, assignments: list[Assignment], progress: Pro
             raise
 
 
+_TIMEOUT_S = 30  # how long to wait for an address after the settling time
+_RESTART_TIMEOUT_S = 60  # the same after a restart: starting and joining take up to a minute
 _KEEP = ("keep", "Keep waiting")
 _RESTART = ("restart", "Restart printer")
 _RESTORE = ("restore", "Restore backup")
@@ -62,6 +64,8 @@ _LEAVE = ("leave", "Leave as is")
 _NOT_CONNECTED_HINT = (
     "The printer has not reported an address yet. This is expected if the network is out of reach."
 )
+NODE_NAME_PAUSE_S = 2.0  # lets the printer take the node name job before the restart
+_NODE_NAME_NOT_SAVED = "Restart the printer, or switch it off and on, to save the new node name."
 
 
 class AfterWrite:
@@ -76,14 +80,20 @@ class AfterWrite:
         target: dict[str, Value],
         on_restore: Callable[[], int | None] | None = None,
         restart_advised: bool = False,
+        node_name: list[Assignment] | None = None,
     ) -> None:
         """``target`` holds the settings that were written. ``on_restore``, if given, offers to
         restore a backup while there is no address; its result is the exit code, or None if the
         user declined and the menu should come back. ``restart_advised`` says that the changes only
-        take full effect after a restart; it is offered once, when the printer has an address."""
+        take full effect after a restart; it is offered once, when the printer has an address.
+
+        ``node_name``, if given, is a new node name: it is sent on its own right away, and the
+        printer is restarted to save it, without a question. That restart also does what an
+        advised one would, so none is offered."""
         self.console, self.prompter, self.session = console, prompter, session
         self.progress, self.on_restore = progress, on_restore
-        self._restart_pending = restart_advised
+        self._restart_pending = restart_advised and not node_name
+        self.node_name = node_name or []
         self.ssid = safe(str(target["wifi.ssid"]))
         # A static address is reported whether or not the printer joined the network.
         self.static = target.get("ipv4.method") == STATIC
@@ -94,9 +104,12 @@ class AfterWrite:
         """Wait, offer a restart (if advised) or what to do while there is no address, then
         report the outcome: 0 joined, 1 left without an address, 2 an error."""
         section(self.console, "Network")
-        ip = self._wait(f"Waiting for the printer to join {self.ssid}…")
+        if self.node_name:
+            ip = self._save_node_name()
+        else:
+            ip = self._wait(f"Waiting for the printer to join {self.ssid}…")
         if ip is not None and self._restart_accepted():
-            ip = self._wait(None)
+            ip = self._wait(None, restarted=True)
         while ip is None:
             if self.denied is not None:
                 if not self._regrant(self.denied):
@@ -120,7 +133,7 @@ class AfterWrite:
                 ip = self._wait(None)
                 continue
             self._restart()  # if this fails, the wait below decides whether the printer is back
-            ip = self._wait(None)
+            ip = self._wait(None, restarted=True)
         if ip is not None:
             return self._joined(ip)
         return EXIT_STOPPED
@@ -150,14 +163,29 @@ class AfterWrite:
             return False  # declined, or Ctrl+C
         return self._restart()
 
+    def _save_node_name(self) -> str | None:
+        """Send the new node name on its own, then restart the printer, which saves it; wait.
+
+        The printer saves the node name only when it restarts, and a radio restart, which ends
+        the write before, reloads the saved one some seconds later; this restart comes first.
+        """
+        send(self.session, self.node_name, self.progress)
+        sleep(NODE_NAME_PAUSE_S)
+        if not self._restart():  # the wait below decides whether the printer is back
+            say(self.console, _NODE_NAME_NOT_SAVED, "yellow")
+        return self._wait(None, restarted=True)
+
     def _ask_not_connected(self) -> str:
         """Say that there is no address yet and ask what to do; Ctrl+C means "Leave as is"."""
         say(self.console, _NOT_CONNECTED_HINT, "yellow")
         choices = [_KEEP, _RESTART, *([_RESTORE] if self.on_restore else []), _LEAVE]
         return or_back(partial(self.prompter.select, "What now?", choices), _LEAVE[0])
 
-    def _wait(self, announcement: str | None) -> str | None:
-        """Wait until the printer has an address; None if it has none by the deadline."""
+    def _wait(self, announcement: str | None, restarted: bool = False) -> str | None:
+        """Wait until the printer has an address; None if it has none by the deadline.
+
+        ``restarted`` gives the printer longer, as it starts and joins the network first.
+        """
         if announcement:
             say(self.console, announcement)
         self.denied = None
@@ -168,6 +196,7 @@ class AfterWrite:
                     clock=clock,
                     sleep=sleep,
                     reopen=self._reopen,
+                    timeout_s=_RESTART_TIMEOUT_S if restarted else _TIMEOUT_S,
                     on_remaining=lambda n: status.update(f"Checking the connection… {n} s left"),
                 )
         except AccessDenied as error:  # no use waiting on: the device may not be opened
